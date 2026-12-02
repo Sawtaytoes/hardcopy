@@ -4,7 +4,7 @@ Take a photograph of a printed page and put it on paper.
 
 A phone photo of a page is not a scan. It carries the shadow of the person holding the
 phone, the tone of the paper, the dark surface behind the page, and usually a thumb.
-Printing it directly spends toner on all four and gives back a grey rectangle.
+Printing it directly spends toner on all four and gives back a gray rectangle.
 `hardcopy` removes those, crops to what is actually printed, lays it out at a real dot
 density, and sends it to an IPP printer.
 
