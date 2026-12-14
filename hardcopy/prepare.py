@@ -21,6 +21,8 @@ survives division and disappears under a hard cut.
 
 from __future__ import annotations
 
+import math
+
 import cv2
 import numpy as np
 
@@ -31,6 +33,11 @@ PAGE_SIZES = {
     "letter": LETTER_INCHES,
     "a4": A4_INCHES,
 }
+
+# The narrowest grey range ``flatten`` stretches to full black-to-white. A quarter of
+# the range, so a page with almost no ink keeps its grey edges instead of being cut at
+# one brightness.
+MIN_STRETCH_SPAN = 64.0
 
 
 def flatten(gray: np.ndarray) -> np.ndarray:
@@ -46,6 +53,10 @@ def flatten(gray: np.ndarray) -> np.ndarray:
     # 235 rather than 255: paper after division sits near white but not at it, and
     # stretching to the true maximum leaves the page grey.
     low, high = float(np.percentile(normalised, 2)), 235.0
+    # A blank page, or one with less than 2% ink, puts the 2nd percentile on paper, at
+    # or above ``high``. Stretching from there divides by zero or inverts the page into
+    # solid black. Capping ``low`` keeps the stretch a stretch, never a threshold.
+    low = min(low, high - MIN_STRETCH_SPAN)
     stretched = (normalised.astype(np.float32) - low) * 255.0 / (high - low)
     return np.clip(stretched, 0, 255).astype(np.uint8)
 
@@ -115,6 +126,32 @@ def ink_bbox(
     return int(columns[0]), int(rows[0]), int(columns[-1]) + 1, int(rows[-1]) + 1
 
 
+def page_pixels(
+    *,
+    dpi: int,
+    page: str | tuple[float, float],
+    margin_inches: float,
+) -> tuple[int, int, int]:
+    """Return ``(page_w, page_h, margin)`` in pixels, or raise ``ValueError``.
+
+    A zero dot density gives an empty canvas, a negative margin puts the image outside
+    it, and a margin of half the page or more leaves nothing to print on.
+    """
+    if dpi <= 0:
+        raise ValueError(f"dpi must be a positive number, not {dpi}")
+    if not math.isfinite(margin_inches) or margin_inches < 0:
+        raise ValueError(f"margin must be zero or a positive number, not {margin_inches}")
+    inches = PAGE_SIZES[page] if isinstance(page, str) else page
+    page_w, page_h = int(inches[0] * dpi), int(inches[1] * dpi)
+    margin = int(margin_inches * dpi)
+    if min(page_w, page_h) - 2 * margin <= 0:
+        raise ValueError(
+            f"a {margin_inches}in margin leaves no printable area on a "
+            f"{inches[0]}x{inches[1]}in page at {dpi} dpi"
+        )
+    return page_w, page_h, margin
+
+
 def fit_page(
     gray: np.ndarray,
     *,
@@ -123,9 +160,7 @@ def fit_page(
     margin_inches: float = 0.3,
 ) -> np.ndarray:
     """Scale the image to fill a page at ``dpi``, centred, keeping its aspect ratio."""
-    inches = PAGE_SIZES[page] if isinstance(page, str) else page
-    page_w, page_h = int(inches[0] * dpi), int(inches[1] * dpi)
-    margin = int(margin_inches * dpi)
+    page_w, page_h, margin = page_pixels(dpi=dpi, page=page, margin_inches=margin_inches)
     available_w, available_h = page_w - 2 * margin, page_h - 2 * margin
 
     height, width = gray.shape

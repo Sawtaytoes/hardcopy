@@ -31,7 +31,9 @@ hardcopy print IMG_0001.jpg --host printer.example.net --validate-only
 ```
 
 Options that apply to all three: `--dpi` (default 300), `--page letter|a4`, and
-`--margin` in inches (default 0.3).
+`--margin` in inches (default 0.3). The dot density must be positive, and the margin
+must leave some of the page to print on; anything else is refused before a photo is
+read.
 
 **There is no default printer address, and there must never be one.** `--host` is
 required. Keep the address of your own printer in your own notes.
@@ -54,6 +56,10 @@ removes the gradient first, so one stretch then works everywhere. A threshold al
 destroys thin marks, and a rule three pixels wide is exactly what a page of music or a
 table is made of.
 
+A page with almost no ink -- or none -- still comes out white. The stretch never
+covers less than a quarter of the grey range, so a blank page is not turned black and
+a sparse one is not inverted.
+
 ## Two things about printers
 
 * **Output is single-sided.** Many printers accept only one document per job. A second
@@ -67,6 +73,10 @@ table is made of.
   paper, a jam, an open cover -- so a job that never reached paper is never reported as
   printed. A reason that ends in `-report` or `-warning`, such as low toner, does not
   stop a job, so it does not fail the print.
+* **A refusal is never read as success.** If the printer refuses to list its jobs or
+  report its state, the print fails rather than reading the refusal as an empty queue.
+  If a later page fails, the error names the pages already sent, so a retry sends only
+  the missing ones.
 
 ## Develop
 

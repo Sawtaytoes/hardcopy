@@ -324,11 +324,16 @@ def print_document(host: str, document: bytes, *, user: str, job_name: str,
     )
     if status >= STATUS_OK_MAX:
         raise IppError(f"printer refused the document (0x{status:04x}) {answer}")
+    if not answer.get("job-id"):
+        # The printer said yes but named no job. It may still print, so say so rather
+        # than fail with a bare KeyError that reads like a crash.
+        raise IppError(f"printer accepted the document (0x{status:04x}) but returned "
+                       f"no job-id; check the printer before sending it again")
     return answer["job-id"][0]
 
 
 def pending_jobs(host: str, *, user: str) -> list[int]:
-    _, answer = request(
+    status, answer = request(
         host,
         OP_GET_JOBS,
         operation_attributes=(
@@ -336,15 +341,21 @@ def pending_jobs(host: str, *, user: str) -> list[int]:
             + attribute(KEYWORD, b"which-jobs", b"not-completed")
         ),
     )
+    # A refused Get-Jobs carries no job-id either. Reading it as an empty queue would
+    # confirm a print that may still be waiting, or may never come out.
+    if status >= STATUS_OK_MAX:
+        raise IppError(f"printer refused to list its jobs (0x{status:04x})")
     return list(answer.get("job-id", []))
 
 
 def printer_state(host: str, *, user: str) -> tuple[int, list[str]]:
-    _, answer = request(
+    status, answer = request(
         host,
         OP_GET_PRINTER_ATTRIBUTES,
         operation_attributes=attribute(NAME, b"requesting-user-name", user.encode()),
     )
+    if status >= STATUS_OK_MAX:
+        raise IppError(f"printer refused to report its state (0x{status:04x})")
     return answer.get("printer-state", [0])[0], answer.get("printer-state-reasons", [])
 
 
