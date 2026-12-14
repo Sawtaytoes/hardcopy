@@ -377,3 +377,66 @@ def test_no_printer_address_is_committed_in_this_repository():
     for path in list(root.glob("hardcopy/*.py")) + list(root.glob("tests/*.py")):
         found = [m for m in octet.findall(path.read_text()) if not m.startswith("0.")]
         assert not found, f"{path.name} carries what looks like an address: {found}"
+
+
+def test_print_document_reports_a_missing_job_id_as_ipp_error(monkeypatch):
+    monkeypatch.setattr(ipp, "request", lambda *a, **k: (0x0000, {}))
+    with pytest.raises(ipp.IppError, match="no job-id"):
+        ipp.print_document("printer.invalid", b"x", user="u", job_name="j")
+
+
+def test_pending_jobs_reads_the_queue(monkeypatch):
+    connect_to(monkeypatch, [response(0x0000, JOB_ID), b""])
+    assert ipp.pending_jobs("printer.invalid", user="u") == [283]
+
+
+@pytest.mark.parametrize("status", [0x0401, 0x0400, 0x0500])
+def test_pending_jobs_does_not_read_a_refusal_as_an_empty_queue(monkeypatch, status):
+    # client-error-not-authorized and friends carry no job-id, which is also what an
+    # empty queue looks like.
+    connect_to(monkeypatch, [response(status), b""])
+    with pytest.raises(ipp.IppError, match=f"0x{status:04x}"):
+        ipp.pending_jobs("printer.invalid", user="u")
+
+
+def test_pending_jobs_accepts_a_success_with_substituted_attributes(monkeypatch):
+    # successful-ok-ignored-or-substituted-attributes is still a success.
+    connect_to(monkeypatch, [response(0x0001), b""])
+    assert ipp.pending_jobs("printer.invalid", user="u") == []
+
+
+def test_printer_state_raises_on_a_refusal(monkeypatch):
+    connect_to(monkeypatch, [response(0x0401), b""])
+    with pytest.raises(ipp.IppError, match="0x0401"):
+        ipp.printer_state("printer.invalid", user="u")
+
+
+def test_wait_until_idle_does_not_report_done_when_get_jobs_is_refused(monkeypatch):
+    idle = ipp.attribute(ipp.ENUM, b"printer-state", struct.pack(">i", ipp.PRINTER_STATE_IDLE))
+    idle += ipp.attribute(ipp.KEYWORD, b"printer-state-reasons", b"none")
+    replies = {
+        ipp.OP_GET_PRINTER_ATTRIBUTES: lambda: response(0x0000, idle),
+        ipp.OP_GET_JOBS: lambda: response(0x0401),
+    }
+
+    def create_connection(*_args, **_kwargs):
+        return OperationSocket(replies)
+
+    monkeypatch.setattr(ipp.socket, "create_connection", create_connection)
+    with pytest.raises(ipp.IppError, match="refused to list its jobs"):
+        ipp.wait_until_idle("printer.invalid", user="u", sleep=lambda _: None)
+
+
+class OperationSocket(FakeSocket):
+    """Answers with the reply registered for the operation the request named."""
+
+    def __init__(self, replies):
+        super().__init__([])
+        self.by_operation = replies
+
+    def recv(self, _):
+        if not self.replies:
+            body = self.sent[self.sent.index(b"\r\n\r\n") + 4 :]
+            operation = struct.unpack(">H", body[2:4])[0]
+            self.replies = [self.by_operation[operation](), b""]
+        return super().recv(_)

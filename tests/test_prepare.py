@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 import pytest
 
-from hardcopy.prepare import despeckle, fit_page, flatten, ink_bbox, prepare_page
+from hardcopy.prepare import despeckle, fit_page, flatten, ink_bbox, page_pixels, prepare_page
 
 PAGE_W, PAGE_H = 1200, 1600
 
@@ -166,3 +166,42 @@ def test_prepare_page_end_to_end():
 def test_prepare_page_accepts_a_grey_image():
     grey = cv2.cvtColor(synthetic_photo(), cv2.COLOR_BGR2GRAY)
     assert prepare_page(grey, dpi=150).shape == (1650, 1275)
+
+
+@pytest.mark.parametrize("paper", [255, 235, 200])
+def test_flatten_keeps_a_blank_page_white(paper):
+    # The 2nd percentile of a blank page is paper, at or above the stretch's top. A
+    # stretch from there used to divide by zero or invert the page into solid black.
+    with np.errstate(all="raise"):
+        out = flatten(np.full((800, 600), paper, np.uint8))
+    assert out.min() == 255
+
+
+def test_flatten_does_not_invert_a_page_with_almost_no_ink():
+    page = np.full((800, 600), 220, np.uint8)
+    cv2.line(page, (100, 400), (500, 400), 20, 3)   # far less than 2% of the pixels
+    out = flatten(page)
+    assert out[100, 100] == 255   # paper
+    assert out[400, 300] == 0     # ink
+
+
+@pytest.mark.parametrize(
+    ("dpi", "margin", "message"),
+    [
+        (0, 0.3, "dpi"),
+        (-300, 0.3, "dpi"),
+        (300, -0.1, "margin"),
+        (300, float("nan"), "margin"),
+        (300, 4.25, "no printable area"),   # exactly half of a letter page's width
+        (300, 5.0, "no printable area"),
+    ],
+)
+def test_page_pixels_refuses_a_page_with_nothing_to_print_on(dpi, margin, message):
+    with pytest.raises(ValueError, match=message):
+        page_pixels(dpi=dpi, page="letter", margin_inches=margin)
+    with pytest.raises(ValueError, match=message):
+        fit_page(np.zeros((400, 300), np.uint8), dpi=dpi, page="letter", margin_inches=margin)
+
+
+def test_page_pixels_accepts_a_narrow_printable_strip():
+    assert page_pixels(dpi=300, page="letter", margin_inches=4.2) == (2550, 3300, 1260)

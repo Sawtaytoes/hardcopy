@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import math
 import sys
 from pathlib import Path
 
@@ -11,14 +12,30 @@ import cv2
 import numpy as np
 
 from hardcopy import ipp
-from hardcopy.prepare import PAGE_SIZES, prepare_page
+from hardcopy.prepare import PAGE_SIZES, page_pixels, prepare_page
+
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"must be a positive whole number, not {text}")
+    return value
+
+
+def _non_negative_float(text: str) -> float:
+    value = float(text)
+    # ``isfinite`` as well, because float() accepts "nan" and "inf".
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError(f"must be zero or a positive number, not {text}")
+    return value
 
 
 def _add_page_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("photos", nargs="+", type=Path, help="page photos, in page order")
-    parser.add_argument("--dpi", type=int, default=300)
+    parser.add_argument("--dpi", type=_positive_int, default=300)
     parser.add_argument("--page", default="letter", choices=sorted(PAGE_SIZES))
-    parser.add_argument("--margin", type=float, default=0.3, help="page margin in inches")
+    parser.add_argument("--margin", type=_non_negative_float, default=0.3,
+                        help="page margin in inches")
 
 
 def _prepared(args) -> list[tuple[Path, np.ndarray]]:
@@ -71,15 +88,24 @@ def cmd_print(args) -> int:
     if args.validate_only:
         return 0
 
+    sent: list[str] = []
     for number, (photo, page) in enumerate(pages, start=1):
-        job = ipp.print_document(
-            args.host,
-            _encode(page),
-            user=user,
-            job_name=f"{args.job_name} p{number:02d}",
-            media=args.media,
-            colour=args.colour,
-        )
+        try:
+            job = ipp.print_document(
+                args.host,
+                _encode(page),
+                user=user,
+                job_name=f"{args.job_name} p{number:02d}",
+                media=args.media,
+                colour=args.colour,
+            )
+        except ipp.IppError as error:
+            # Each page is its own job, so the pages before this one are already on
+            # their way. Name them, so a retry sends only what is missing.
+            already = ", ".join(sent) if sent else "none"
+            raise ipp.IppError(f"page {number}/{len(pages)} ({photo.name}) failed: {error}. "
+                               f"Already sent: {already}") from error
+        sent.append(f"page {number} ({photo.name})")
         print(f"   page {number}/{len(pages)} ({photo.name}) -> job {job}")
 
     # The job history clears within seconds, so idle-plus-empty-queue is the
@@ -120,7 +146,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def run(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    # The margin is only too wide for a given page size and dot density, so it is
+    # checked here, after every option is known, and before any photo is read.
+    try:
+        page_pixels(dpi=args.dpi, page=args.page, margin_inches=args.margin)
+    except ValueError as error:
+        parser.error(str(error))
     try:
         return args.func(args)
     except ipp.IppError as error:
